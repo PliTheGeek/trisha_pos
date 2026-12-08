@@ -43,10 +43,17 @@ function periodBounds(period: PresetPeriod) {
   return { from: start.toISOString(), to: end.toISOString() };
 }
 
-function dateBounds(date: string) {
-  const [year, month, day] = date.split('-').map(Number);
-  const start = new Date(year, month - 1, day);
-  const end = new Date(year, month - 1, day + 1);
+function periodLabel(period: Period, fromDate: string, toDate: string) {
+  if (period === 'date') return fromDate === toDate ? fromDate : `${fromDate} to ${toDate}`;
+  if (period === 'daily') return 'Today';
+  return period === 'monthly' ? 'This month' : 'This year';
+}
+
+function dateRangeBounds(fromDate: string, toDate: string) {
+  const [fromYear, fromMonth, fromDay] = fromDate.split('-').map(Number);
+  const [toYear, toMonth, toDay] = toDate.split('-').map(Number);
+  const start = new Date(fromYear, fromMonth - 1, fromDay);
+  const end = new Date(toYear, toMonth - 1, toDay + 1);
   return { from: start.toISOString(), to: end.toISOString() };
 }
 
@@ -123,7 +130,8 @@ function sendWhatsApp(phone: string, text: string) {
 
 export default function HistoryInterface() {
   const [period, setPeriod] = useState<Period>('daily');
-  const [selectedDate, setSelectedDate] = useState(() => localDateValue(new Date()));
+  const [selectedDateFrom, setSelectedDateFrom] = useState(() => localDateValue(new Date()));
+  const [selectedDateTo, setSelectedDateTo] = useState(() => localDateValue(new Date()));
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [selected, setSelected] = useState<Transaction | null>(null);
   const [error, setError] = useState('');
@@ -140,7 +148,9 @@ export default function HistoryInterface() {
   const [settlementError, setSettlementError] = useState('');
   const [settling, setSettling] = useState(false);
 
-  async function load(bounds = period === 'date' ? dateBounds(selectedDate) : periodBounds(period)) {
+  async function load(bounds = period === 'date'
+    ? dateRangeBounds(selectedDateFrom, selectedDateTo)
+    : periodBounds(period)) {
     setLoading(true);
     setError('');
     try {
@@ -162,6 +172,11 @@ export default function HistoryInterface() {
   ), [transactions]);
   const openBills = useMemo(() => transactions.filter(item =>
     item.payment_method.toLowerCase() === 'open_bill' && item.status.toLowerCase() === 'pending').length, [transactions]);
+  const dateRangeError = !selectedDateFrom || !selectedDateTo
+    ? 'Select both a start and end date.'
+    : selectedDateFrom > selectedDateTo
+      ? 'Start date must be on or before end date.'
+      : '';
   const topSellingItems = useMemo(() => {
     const sales = new Map<string, { productId: string; name: string; quantity: number; revenue: number }>();
     transactions
@@ -196,6 +211,13 @@ export default function HistoryInterface() {
     setSplitCashReceived('');
     setSettlementError('');
     setSelected(null);
+  }
+
+  function loadSelectedDateRange(fromDate: string, toDate: string) {
+    setPeriod('date');
+    if (fromDate && toDate && fromDate <= toDate) {
+      void load(dateRangeBounds(fromDate, toDate));
+    }
   }
 
   const splitPaid = splitPayments.reduce((sum, payment) => sum + payment.amount, 0);
@@ -310,7 +332,10 @@ export default function HistoryInterface() {
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `transactions-${period === 'date' ? selectedDate : period}-${localDateValue(new Date())}.csv`;
+    const periodFilename = period === 'date'
+      ? `${selectedDateFrom}-to-${selectedDateTo}`
+      : period;
+    link.download = `transactions-${periodFilename}-${localDateValue(new Date())}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -332,26 +357,48 @@ export default function HistoryInterface() {
           <div><p className="text-xs font-semibold uppercase tracking-widest text-slate-400">Reports</p><h1 className="text-xl font-bold">Transaction Logs</h1></div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <select value={period} onChange={event => { const next = event.target.value as Period; setPeriod(next); void load(next === 'date' ? dateBounds(selectedDate) : periodBounds(next)); }} className="border border-slate-200 bg-white px-3 py-2 text-sm font-medium outline-none shadow-sm focus:border-blue-500">
-            <option value="daily">Today</option><option value="monthly">This month</option><option value="annual">This year</option><option value="date">Selected date</option>
+          <select value={period} onChange={event => {
+            const next = event.target.value as Period;
+            setPeriod(next);
+            if (next === 'date') {
+              if (!dateRangeError) void load(dateRangeBounds(selectedDateFrom, selectedDateTo));
+            } else {
+              void load(periodBounds(next));
+            }
+          }} className="border border-slate-200 bg-white px-3 py-2 text-sm font-medium outline-none shadow-sm focus:border-blue-500">
+            <option value="daily">Today</option><option value="monthly">This month</option><option value="annual">This year</option><option value="date">Date range</option>
           </select>
           <label className="flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-medium shadow-sm focus-within:border-blue-500">
-            <span className="text-slate-500">Date</span>
+            <span className="text-slate-500">From</span>
             <input
               type="date"
-              value={selectedDate}
+              value={selectedDateFrom}
               onChange={event => {
-                if (!event.target.value) return;
-                setSelectedDate(event.target.value);
-                setPeriod('date');
-                void load(dateBounds(event.target.value));
+                setSelectedDateFrom(event.target.value);
+                loadSelectedDateRange(event.target.value, selectedDateTo);
               }}
               className="min-w-0 bg-transparent outline-none"
-              aria-label="Filter transaction history by date"
+              aria-label="Start date for transaction history"
             />
           </label>
-          <button onClick={exportCsv} disabled={!transactions.length} className="inline-flex items-center gap-2 border border-slate-800 bg-slate-800 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-40"><Download size={16} /> CSV</button>
-          <button onClick={() => window.print()} disabled={loading} className="inline-flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-semibold shadow-sm transition hover:bg-slate-100 disabled:opacity-40"><Printer size={16} /> Print</button>
+          <label className="flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-medium shadow-sm focus-within:border-blue-500">
+            <span className="text-slate-500">To</span>
+            <input
+              type="date"
+              value={selectedDateTo}
+              onChange={event => {
+                setSelectedDateTo(event.target.value);
+                loadSelectedDateRange(selectedDateFrom, event.target.value);
+              }}
+              className="min-w-0 bg-transparent outline-none"
+              aria-label="End date for transaction history"
+            />
+          </label>
+          {period === 'date' && dateRangeError && (
+            <p className="w-full text-sm text-red-600" role="alert">{dateRangeError}</p>
+          )}
+          <button onClick={exportCsv} disabled={!transactions.length || loading || (period === 'date' && Boolean(dateRangeError))} className="inline-flex items-center gap-2 border border-slate-800 bg-slate-800 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-40"><Download size={16} /> CSV</button>
+          <button onClick={() => window.print()} disabled={loading || (period === 'date' && Boolean(dateRangeError))} className="inline-flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-semibold shadow-sm transition hover:bg-slate-100 disabled:opacity-40"><Printer size={16} /> Print</button>
         </div>
       </header>
 
@@ -363,7 +410,7 @@ export default function HistoryInterface() {
             <h1 className="mt-1 text-2xl font-bold">Sales Report</h1>
           </div>
           <div className="text-right text-sm">
-            <p><span className="font-semibold">Period:</span> {period === 'date' ? selectedDate : period === 'daily' ? 'Today' : period === 'monthly' ? 'This month' : 'This year'}</p>
+            <p><span className="font-semibold">Period:</span> {periodLabel(period, selectedDateFrom, selectedDateTo)}</p>
             <p><span className="font-semibold">Generated:</span> {new Date().toLocaleString('id-ID')}</p>
           </div>
         </div>
@@ -418,7 +465,7 @@ export default function HistoryInterface() {
         </section>
 
         <section className="print-sales-activity overflow-hidden border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between border-b px-4 py-4 sm:px-5"><div><h2 className="font-bold">Sales activity</h2><p className="text-xs text-slate-400">Showing {period === 'date' ? `records for ${selectedDate}` : period} records</p></div>{loading && <span className="print-hide text-sm text-slate-400">Loading...</span>}</div>
+          <div className="flex items-center justify-between border-b px-4 py-4 sm:px-5"><div><h2 className="font-bold">Sales activity</h2><p className="text-xs text-slate-400">Showing {periodLabel(period, selectedDateFrom, selectedDateTo)} records</p></div>{loading && <span className="print-hide text-sm text-slate-400">Loading...</span>}</div>
           <div className="overflow-x-auto">
             <table className="print-report-table w-full min-w-[950px] text-left text-sm">
               <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Order</th><th className="px-5 py-3">Type</th><th className="px-5 py-3">Payment</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Total</th><th className="print-only-cell hidden">Items</th><th className="print-hide px-5 py-3 text-right">Details</th></tr></thead>
