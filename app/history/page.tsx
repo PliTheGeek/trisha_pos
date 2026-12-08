@@ -20,7 +20,7 @@ type Transaction = {
   customer_name: string | null;
   customer_contact: string | null;
   contacts?: { contact_id: string; name: string; phone: string } | null;
-  transaction_items: { product_name: string; quantity: number; price: number; order_note: string }[];
+  transaction_items: { product_id: string; product_name: string; quantity: number; price: number; order_note: string }[];
   transaction_payments: { method: string; amount: number; cash_received: number }[];
 };
 
@@ -162,6 +162,28 @@ export default function HistoryInterface() {
   ), [transactions]);
   const openBills = useMemo(() => transactions.filter(item =>
     item.payment_method.toLowerCase() === 'open_bill' && item.status.toLowerCase() === 'pending').length, [transactions]);
+  const topSellingItems = useMemo(() => {
+    const sales = new Map<string, { productId: string; name: string; quantity: number; revenue: number }>();
+    transactions
+      .filter(transaction => transaction.status.toLowerCase() === 'paid')
+      .forEach(transaction => {
+        transaction.transaction_items.forEach(item => {
+          const current = sales.get(item.product_id);
+          const quantity = Number(item.quantity);
+          const revenue = quantity * Number(item.price);
+          sales.set(item.product_id, {
+            productId: item.product_id,
+            name: item.product_name,
+            quantity: (current?.quantity ?? 0) + quantity,
+            revenue: (current?.revenue ?? 0) + revenue,
+          });
+        });
+      });
+
+    return Array.from(sales.values())
+      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue || a.name.localeCompare(b.name))
+      .slice(0, 5);
+  }, [transactions]);
 
   function startPayment(transaction: Transaction) {
     setPaymentTarget(transaction);
@@ -249,7 +271,7 @@ export default function HistoryInterface() {
   }
 
   function exportCsv() {
-    const rows = [
+    const rows: (string | number)[][] = [
       ['Transaction ID', 'Date', 'Order Name', 'Phone', 'Order Type', 'Payment', 'Payment Preference', 'Status', 'Subtotal', 'Discount', 'Total', 'Items'],
       ...transactions.map(item => [
         item.transaction_id,
@@ -268,6 +290,22 @@ export default function HistoryInterface() {
         item.transaction_items.map(line => `${line.quantity}x ${line.product_name}`).join('; '),
       ]),
     ];
+    rows.push(
+      [],
+      ['Top-selling items (paid orders only)'],
+      ['Rank', 'Item', 'Units sold', 'Sales value'],
+    );
+    if (topSellingItems.length) {
+      rows.push(...topSellingItems.map((item, index) => [
+        index + 1,
+        item.name,
+        item.quantity,
+        item.revenue,
+      ]));
+    } else {
+      rows.push(['', 'No paid item sales in this period.']);
+    }
+
     const csv = `\uFEFF${rows.map(row => row.map(csvCell).join(',')).join('\r\n')}`;
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
     const link = document.createElement('a');
@@ -313,25 +351,79 @@ export default function HistoryInterface() {
             />
           </label>
           <button onClick={exportCsv} disabled={!transactions.length} className="inline-flex items-center gap-2 border border-slate-800 bg-slate-800 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-40"><Download size={16} /> CSV</button>
-          <button onClick={() => window.print()} className="inline-flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-semibold shadow-sm transition hover:bg-slate-100"><Printer size={16} /> Print</button>
+          <button onClick={() => window.print()} disabled={loading} className="inline-flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-semibold shadow-sm transition hover:bg-slate-100 disabled:opacity-40"><Printer size={16} /> Print</button>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl">
-        {error && <p className="mb-4 border border-red-200 bg-red-50 p-3 text-sm text-red-700 shadow-sm">{error}</p>}
-        <section className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
+      <main className="print-report mx-auto max-w-7xl">
+        {error && <p className="print-hide mb-4 border border-red-200 bg-red-50 p-3 text-sm text-red-700 shadow-sm">{error}</p>}
+        <div className="print-report-header hidden">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-widest">Trisha Coffea · Reports</p>
+            <h1 className="mt-1 text-2xl font-bold">Sales Report</h1>
+          </div>
+          <div className="text-right text-sm">
+            <p><span className="font-semibold">Period:</span> {period === 'date' ? selectedDate : period === 'daily' ? 'Today' : period === 'monthly' ? 'This month' : 'This year'}</p>
+            <p><span className="font-semibold">Generated:</span> {new Date().toLocaleString('id-ID')}</p>
+          </div>
+        </div>
+
+        <section className="print-summary mb-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
           <div className="border border-slate-200 bg-white p-4 shadow-sm"><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Transactions</p><p className="mt-1 text-2xl font-bold">{transactions.length}</p></div>
           <div className="border border-slate-200 bg-white p-4 shadow-sm"><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Revenue</p><p className="mt-1 text-lg font-bold sm:text-2xl">Rp {total.toLocaleString('id-ID')}</p></div>
           <div className="col-span-2 border border-slate-200 bg-white p-4 shadow-sm sm:col-span-1"><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Open Bills</p><p className="mt-1 text-2xl font-bold">{openBills}</p></div>
         </section>
 
+        <section className="print-top-selling mb-5 border border-slate-200 bg-white shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-4 sm:px-5">
+            <div>
+              <h2 className="font-bold">Top-selling items</h2>
+              <p className="text-xs text-slate-400">Ranked by units sold in this period</p>
+            </div>
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Paid orders</span>
+          </div>
+          {loading ? (
+            <p className="print-top-selling-state px-4 py-6 text-center text-sm text-slate-400 sm:px-5">Loading sales data...</p>
+          ) : topSellingItems.length === 0 ? (
+            <p className="print-top-selling-state px-4 py-6 text-center text-sm text-slate-400 sm:px-5">No paid item sales in this period.</p>
+          ) : (
+            <ol className="print-top-selling-list divide-y divide-slate-100">
+              {topSellingItems.map((item, index) => (
+                <li key={item.productId} className="flex items-center justify-between gap-4 px-4 py-3 sm:px-5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-blue-700">{index + 1}</span>
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{item.name}</p>
+                      <p className="text-xs text-slate-400">{item.quantity.toLocaleString('id-ID')} {item.quantity === 1 ? 'unit' : 'units'} sold</p>
+                    </div>
+                  </div>
+                  <p className="shrink-0 text-right text-sm font-semibold">Rp {item.revenue.toLocaleString('id-ID')}</p>
+                </li>
+              ))}
+            </ol>
+          )}
+          <table className="print-report-table print-top-selling-table hidden">
+            <thead><tr><th>Rank</th><th>Item</th><th className="text-right">Units sold</th><th className="text-right">Sales value</th></tr></thead>
+            <tbody>
+              {topSellingItems.length ? topSellingItems.map((item, index) => (
+                <tr key={item.productId}>
+                  <td>{index + 1}</td>
+                  <td>{item.name}</td>
+                  <td className="text-right">{item.quantity}</td>
+                  <td className="text-right">Rp {item.revenue.toLocaleString('id-ID')}</td>
+                </tr>
+              )) : <tr><td colSpan={4}>No paid item sales in this period.</td></tr>}
+            </tbody>
+          </table>
+        </section>
+
         <section className="print-sales-activity overflow-hidden border border-slate-200 bg-white shadow-sm">
-          <div className="flex items-center justify-between border-b px-4 py-4 sm:px-5"><div><h2 className="font-bold">Sales activity</h2><p className="text-xs text-slate-400">Showing {period === 'date' ? `records for ${selectedDate}` : period} records</p></div>{loading && <span className="text-sm text-slate-400">Loading...</span>}</div>
+          <div className="flex items-center justify-between border-b px-4 py-4 sm:px-5"><div><h2 className="font-bold">Sales activity</h2><p className="text-xs text-slate-400">Showing {period === 'date' ? `records for ${selectedDate}` : period} records</p></div>{loading && <span className="print-hide text-sm text-slate-400">Loading...</span>}</div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[950px] text-left text-sm">
-              <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Order</th><th className="px-5 py-3">Type</th><th className="px-5 py-3">Payment</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Total</th><th className="px-5 py-3 text-right">Details</th></tr></thead>
+            <table className="print-report-table w-full min-w-[950px] text-left text-sm">
+              <thead><tr className="border-b bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><th className="px-5 py-3">Date</th><th className="px-5 py-3">Order</th><th className="px-5 py-3">Type</th><th className="px-5 py-3">Payment</th><th className="px-5 py-3">Status</th><th className="px-5 py-3 text-right">Total</th><th className="print-only-cell hidden">Items</th><th className="print-hide px-5 py-3 text-right">Details</th></tr></thead>
               <tbody>
-                {!loading && !transactions.length && <tr><td colSpan={7} className="px-5 py-12 text-center text-slate-400">No transactions in this period.</td></tr>}
+                {!loading && !transactions.length && <tr><td colSpan={8} className="px-5 py-12 text-center text-slate-400">No transactions in this period.</td></tr>}
                 {transactions.map(transaction => {
                   const isOpenBill = transaction.payment_method.toLowerCase() === 'open_bill';
                   const isPending = transaction.status.toLowerCase() === 'pending';
@@ -345,7 +437,8 @@ export default function HistoryInterface() {
                     <td className="px-5 py-4 font-medium">{paymentSummary(transaction)}</td>
                     <td className="px-5 py-4"><span className={`border px-2.5 py-1 text-xs font-semibold ${isPending ? 'border-amber-200 bg-amber-100 text-amber-700' : isVoided ? 'border-red-200 bg-red-100 text-red-700' : 'border-emerald-200 bg-emerald-100 text-emerald-700'}`}>{transaction.status}</span></td>
                     <td className="px-5 py-4 text-right font-bold">Rp {Number(transaction.total).toLocaleString('id-ID')}</td>
-                    <td className="px-5 py-4 text-right"><div className="flex justify-end gap-2">
+                    <td className="print-only-cell hidden">{transaction.transaction_items.map(line => `${line.quantity}x ${line.product_name}`).join('; ')}</td>
+                    <td className="print-hide px-5 py-4 text-right"><div className="flex justify-end gap-2">
                       {isOpenBill && isPending && <button onClick={() => startPayment(transaction)} className="inline-flex items-center gap-1 border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"><Check size={14} />Pay</button>}
                       {isOpenBill && isPending && <button onClick={() => void cancelBill(transaction)} disabled={closingId === transaction.transaction_id} className="inline-flex items-center gap-1 border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-600 shadow-sm hover:bg-red-50 disabled:opacity-50">{closingId === transaction.transaction_id ? 'Cancelling' : 'Cancel'}</button>}
                       {displayPhone && <button aria-label="Send WhatsApp receipt" onClick={() => handleSendWhatsApp(transaction)} className="border border-emerald-200 p-2 text-emerald-600 shadow-sm hover:bg-emerald-50"><MessageCircle size={18} /></button>}
