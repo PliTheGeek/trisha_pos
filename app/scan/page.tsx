@@ -2,9 +2,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Banknote, CheckCircle2, ChevronRight, Coffee, CreditCard, Minus, Plus,
+  Banknote, CheckCircle2, ChevronRight, CreditCard, Minus, Plus,
   QrCode, ShoppingBag, Truck, Utensils, X,
 } from 'lucide-react';
+import Image from 'next/image';
 import {
   listScanMenu,
   submitScanOrder,
@@ -303,7 +304,7 @@ export default function CustomerMenu() {
 
       <header className="sticky top-0 z-30 flex items-center justify-between bg-white px-5 py-4 shadow-sm">
         <div>
-          <h1 className="flex items-center gap-2 text-xl font-black"><Coffee size={23} className="text-blue-600" /> TRISHA CAFE</h1>
+          <h1 className="flex items-center gap-2 text-xl font-black"><Image src="/logo/logo.png" alt="" width={36} height={36} className="size-9 object-contain" /> TRISHA COFFEA</h1>
           <p className="mt-1 text-sm text-slate-500">Order from your phone</p>
         </div>
         <button onClick={() => setIsCartOpen(true)} disabled={!cart.length} aria-label={`View cart, ${itemCount} items`} className="relative rounded-xl bg-slate-800 p-3 text-white disabled:opacity-40">
