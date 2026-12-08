@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Banknote, Check, CreditCard, Download, MessageCircle, Plus, Printer, QrCode, Receipt, X } from 'lucide-react';
+import { ArrowLeft, Banknote, Check, CreditCard, Download, Image as ImageIcon, MessageCircle, Plus, Printer, QrCode, Receipt, Share2, X } from 'lucide-react';
 import Link from 'next/link';
+import NextImage from 'next/image';
 import { cancelOpenBill, listTransactions, payOpenBill, type OpenBillPaymentInput } from '@/app/actions/transactions';
 
 type Period = 'daily' | 'monthly' | 'annual' | 'date';
@@ -128,6 +129,120 @@ function sendWhatsApp(phone: string, text: string) {
   window.open(`https://wa.me/${normalized}?text=${encodeURIComponent(text)}`, '_blank');
 }
 
+function wrapCanvasText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+) {
+  const words = text.split(/\s+/);
+  let line = '';
+  let lineCount = 0;
+  for (const word of words) {
+    const nextLine = line ? `${line} ${word}` : word;
+    if (line && context.measureText(nextLine).width > maxWidth) {
+      context.fillText(line, x, y + lineCount * lineHeight);
+      line = word;
+      lineCount += 1;
+    } else {
+      line = nextLine;
+    }
+  }
+  if (line) {
+    context.fillText(line, x, y + lineCount * lineHeight);
+    lineCount += 1;
+  }
+  return lineCount * lineHeight;
+}
+
+async function createReceiptPng(transaction: Transaction) {
+  const width = 720;
+  const margin = 52;
+  const logo = new window.Image();
+  logo.src = '/logo/logo.png';
+  await logo.decode();
+
+  const lineCount = transaction.transaction_items.reduce((count, item) =>
+    count + Math.ceil((item.product_name.length + 4) / 45) +
+    (item.order_note ? Math.ceil(item.order_note.length / 75) : 0), 0);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = Math.max(900, 700 + lineCount * 38);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create receipt image.');
+
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#17251d';
+  context.textAlign = 'center';
+  context.drawImage(logo, (width - 100) / 2, 36, 100, 100);
+  context.font = 'bold 30px Arial, sans-serif';
+  context.fillText('TRISHA COFFEA', width / 2, 176);
+  context.font = '16px Arial, sans-serif';
+  context.fillStyle = '#64748b';
+  context.fillText(`Receipt #${transaction.transaction_id.slice(0, 8)}`, width / 2, 207);
+  context.fillText(new Date(transaction.created_at).toLocaleString('id-ID'), width / 2, 236);
+
+  let y = 278;
+  const rule = () => {
+    context.beginPath();
+    context.moveTo(margin, y);
+    context.lineTo(width - margin, y);
+    context.strokeStyle = '#cbd5e1';
+    context.stroke();
+    y += 28;
+  };
+  const leftText = (text: string, font = '16px Arial, sans-serif', color = '#334155') => {
+    context.textAlign = 'left';
+    context.font = font;
+    context.fillStyle = color;
+    y += wrapCanvasText(context, text, margin, y, width - margin * 2, 24) + 8;
+  };
+  const money = (amount: number) => `Rp ${Number(amount).toLocaleString('id-ID')}`;
+
+  rule();
+  leftText(`Customer: ${transaction.contacts?.name || transaction.customer_name || 'Walk-in'}`);
+  leftText(`Order type: ${formatOrderType(transaction.order_type)}`);
+  leftText(`Payment: ${paymentSummary(transaction)}`);
+  leftText(`Status: ${transaction.status.toUpperCase()}`);
+  rule();
+
+  for (const item of transaction.transaction_items) {
+    context.textAlign = 'left';
+    context.font = 'bold 16px Arial, sans-serif';
+    context.fillStyle = '#17251d';
+    y += wrapCanvasText(context, `${item.quantity}x ${item.product_name}`, margin, y, 440, 24);
+    context.textAlign = 'right';
+    context.fillText(money(item.price * item.quantity), width - margin, y - 24);
+    y += 8;
+    if (item.order_note) {
+      context.textAlign = 'left';
+      context.font = '14px Arial, sans-serif';
+      context.fillStyle = '#64748b';
+      y += wrapCanvasText(context, `Note: ${item.order_note}`, margin + 18, y, width - margin * 2 - 18, 21) + 6;
+    }
+  }
+
+  rule();
+  leftText(`Subtotal: ${money(transaction.subtotal)}`);
+  if (Number(transaction.discount_total) > 0) {
+    leftText(`Discount: -${money(transaction.discount_total)}`);
+  }
+  leftText(`TOTAL: ${money(transaction.total)}`, 'bold 22px Arial, sans-serif', '#17251d');
+  y += 20;
+  context.textAlign = 'center';
+  context.font = '16px Arial, sans-serif';
+  context.fillStyle = '#64748b';
+  context.fillText('Thank you for visiting Trisha Coffea!', width / 2, y);
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(result => result ? resolve(result) : reject(new Error('Could not export receipt image.')), 'image/png');
+  });
+  return new File([blob], `trisha-coffea-receipt-${transaction.transaction_id.slice(0, 8)}.png`, { type: 'image/png' });
+}
+
 export default function HistoryInterface() {
   const [period, setPeriod] = useState<Period>('daily');
   const [selectedDateFrom, setSelectedDateFrom] = useState(() => localDateValue(new Date()));
@@ -147,6 +262,10 @@ export default function HistoryInterface() {
   const [splitCashReceived, setSplitCashReceived] = useState<number | ''>('');
   const [settlementError, setSettlementError] = useState('');
   const [settling, setSettling] = useState(false);
+  const [receiptTarget, setReceiptTarget] = useState<Transaction | null>(null);
+  const [receiptPhone, setReceiptPhone] = useState('');
+  const [receiptError, setReceiptError] = useState('');
+  const [sharingReceipt, setSharingReceipt] = useState(false);
 
   async function load(bounds = period === 'date'
     ? dateRangeBounds(selectedDateFrom, selectedDateTo)
@@ -342,11 +461,57 @@ export default function HistoryInterface() {
 
   function handleSendWhatsApp(tx: Transaction) {
     const phone = tx.contacts?.phone || tx.customer_contact;
-    if (!phone) {
-      alert('Transaksi ini tidak memiliki nomor kontak. Tambahkan kontak saat membuat order.');
+    setReceiptPhone(phone ?? '');
+    setReceiptError('');
+    setReceiptTarget(tx);
+  }
+
+  function openWhatsAppReceipt(closeAfterOpen = true) {
+    const digits = receiptPhone.replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 15) {
+      setReceiptError('Enter a valid phone number, including the country code if needed.');
       return;
     }
-    sendWhatsApp(phone, formatReceiptText(tx));
+    if (!receiptTarget) return;
+    sendWhatsApp(receiptPhone, formatReceiptText(receiptTarget));
+    if (closeAfterOpen) setReceiptTarget(null);
+  }
+
+  async function shareReceiptImage() {
+    if (!receiptTarget) return;
+    const digits = receiptPhone.replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 15) {
+      setReceiptError('Enter a valid phone number, including the country code if needed.');
+      return;
+    }
+    setSharingReceipt(true);
+    setReceiptError('');
+    try {
+      const file = await createReceiptPng(receiptTarget);
+      if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+        await navigator.share({
+          files: [file],
+          title: 'Trisha Coffea receipt',
+          text: `Receipt #${receiptTarget.transaction_id.slice(0, 8)}`,
+        });
+        setReceiptTarget(null);
+        return;
+      }
+
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      URL.revokeObjectURL(url);
+      openWhatsAppReceipt(false);
+      setReceiptError('The PNG was downloaded. Attach it in WhatsApp to send the image with the receipt.');
+    } catch (shareError) {
+      if (shareError instanceof Error && shareError.name === 'AbortError') return;
+      setReceiptError(shareError instanceof Error ? shareError.message : 'Could not share the receipt image.');
+    } finally {
+      setSharingReceipt(false);
+    }
   }
 
   return (
@@ -488,7 +653,7 @@ export default function HistoryInterface() {
                     <td className="print-hide px-5 py-4 text-right"><div className="flex justify-end gap-2">
                       {isOpenBill && isPending && <button onClick={() => startPayment(transaction)} className="inline-flex items-center gap-1 border border-emerald-600 bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700"><Check size={14} />Pay</button>}
                       {isOpenBill && isPending && <button onClick={() => void cancelBill(transaction)} disabled={closingId === transaction.transaction_id} className="inline-flex items-center gap-1 border border-red-200 bg-white px-2.5 py-1.5 text-xs font-bold text-red-600 shadow-sm hover:bg-red-50 disabled:opacity-50">{closingId === transaction.transaction_id ? 'Cancelling' : 'Cancel'}</button>}
-                      {displayPhone && <button aria-label="Send WhatsApp receipt" onClick={() => handleSendWhatsApp(transaction)} className="border border-emerald-200 p-2 text-emerald-600 shadow-sm hover:bg-emerald-50"><MessageCircle size={18} /></button>}
+                      <button aria-label={displayPhone ? 'Send WhatsApp receipt' : 'Add number and send WhatsApp receipt'} onClick={() => handleSendWhatsApp(transaction)} className="border border-emerald-200 p-2 text-emerald-600 shadow-sm hover:bg-emerald-50"><MessageCircle size={18} /></button>
                       <button aria-label="View transaction details" onClick={() => setSelected(transaction)} className="border border-blue-100 p-2 text-blue-600 shadow-sm hover:bg-blue-50"><Receipt size={18} /></button>
                     </div></td>
                   </tr>;
@@ -500,8 +665,8 @@ export default function HistoryInterface() {
       </main>
 
       {selected && <div className="fixed inset-0 z-10 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => setSelected(null)}>
-        <div className="w-full max-w-md border border-slate-200 bg-white p-5 shadow-xl" onClick={event => event.stopPropagation()}>
-          <div className="mb-5 flex items-start justify-between"><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Transaction</p><h2 className="font-bold">#{selected.transaction_id.slice(0, 8)}</h2></div><button onClick={() => setSelected(null)} className="border border-slate-200 p-1 text-slate-400 shadow-sm hover:bg-slate-100"><X size={20} /></button></div>
+        <div className="max-h-[90vh] w-full max-w-md overflow-y-auto border border-slate-200 bg-white p-5 shadow-xl" onClick={event => event.stopPropagation()}>
+          <div className="mb-5 flex items-start justify-between"><div className="flex items-center gap-3"><NextImage src="/logo/logo.png" alt="Trisha Coffea" width={56} height={56} className="size-14 object-contain" /><div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Trisha Coffea receipt</p><h2 className="font-bold">#{selected.transaction_id.slice(0, 8)}</h2><p className="mt-1 text-xs text-slate-500">{new Date(selected.created_at).toLocaleString('id-ID')}</p></div></div><button onClick={() => setSelected(null)} className="border border-slate-200 p-1 text-slate-400 shadow-sm hover:bg-slate-100"><X size={20} /></button></div>
           <div className="mb-4 border-b pb-4 text-sm">
             <p><span className="font-semibold">Order:</span> {selected.contacts?.name || selected.customer_name || 'Walk-in'}</p>
             {(selected.contacts?.phone || selected.customer_contact) && <p><span className="font-semibold">Phone:</span> {selected.contacts?.phone || selected.customer_contact}</p>}
@@ -529,6 +694,24 @@ export default function HistoryInterface() {
               <button disabled={closingId === selected.transaction_id} onClick={() => void cancelBill(selected)} className="border border-red-200 bg-white p-3 font-bold text-red-600 shadow-sm hover:bg-red-50 disabled:opacity-50">{closingId === selected.transaction_id ? 'Cancelling...' : 'Cancel Bill'}</button>
             </div>
           )}
+          <button onClick={() => handleSendWhatsApp(selected)} className="mt-5 inline-flex w-full items-center justify-center gap-2 border border-emerald-600 bg-emerald-600 p-3 font-bold text-white shadow-sm hover:bg-emerald-700"><MessageCircle size={18} />{selected.contacts?.phone || selected.customer_contact ? 'Send receipt' : 'Add number & send'}</button>
+        </div>
+      </div>}
+
+      {receiptTarget && <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/60 p-4" onClick={() => !sharingReceipt && setReceiptTarget(null)}>
+        <div className="w-full max-w-md border border-slate-200 bg-white p-5 shadow-2xl" onClick={event => event.stopPropagation()}>
+          <div className="mb-5 flex items-start justify-between">
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Send receipt</p><h2 className="mt-1 font-bold">WhatsApp recipient</h2></div>
+            <button disabled={sharingReceipt} onClick={() => setReceiptTarget(null)} className="border border-slate-200 p-1 text-slate-400 shadow-sm hover:bg-slate-100 disabled:opacity-50"><X size={20} /></button>
+          </div>
+          <label htmlFor="receipt-phone" className="mb-2 block text-sm font-semibold">Contact number</label>
+          <input id="receipt-phone" type="tel" autoFocus value={receiptPhone} onChange={event => { setReceiptPhone(event.target.value); setReceiptError(''); }} placeholder="08xx or +62..." className="w-full border border-slate-300 px-3 py-2.5 outline-none focus:border-emerald-600" />
+          {receiptError && <p role="alert" className="mt-2 text-sm text-red-600">{receiptError}</p>}
+          <p className="mt-3 text-xs leading-5 text-slate-500">The share menu lets you choose WhatsApp and a recipient, but cannot target the number above automatically. Otherwise, the PNG downloads and WhatsApp opens with the receipt text; attach the image there.</p>
+          <div className="mt-5 grid gap-2 sm:grid-cols-2">
+            <button onClick={() => openWhatsAppReceipt()} className="inline-flex items-center justify-center gap-2 border border-emerald-600 bg-emerald-600 p-3 text-sm font-bold text-white shadow-sm hover:bg-emerald-700"><MessageCircle size={17} /> Send text</button>
+            <button disabled={sharingReceipt} onClick={() => void shareReceiptImage()} className="inline-flex items-center justify-center gap-2 border border-slate-300 bg-white p-3 text-sm font-bold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50">{sharingReceipt ? <ImageIcon size={17} className="animate-pulse" /> : <Share2 size={17} />}{sharingReceipt ? 'Preparing PNG...' : 'Share PNG'}</button>
+          </div>
         </div>
       </div>}
 
