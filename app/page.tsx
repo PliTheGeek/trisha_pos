@@ -583,12 +583,12 @@ export default function PosInterface() {
 
       {isDiscountModalOpen && (
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-            <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50">
+          <div className="bg-white w-full max-w-sm max-h-[calc(100dvh-2rem)] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+            <div className="p-4 border-b border-slate-100 flex justify-between items-center bg-slate-50 shrink-0">
               <h2 className="text-xl font-bold flex items-center gap-2"><Tag size={20} /> Apply Discount</h2>
               <button onClick={() => setIsDiscountModalOpen(false)} className="p-2 bg-slate-200 hover:bg-slate-300 rounded-full"><X size={20} /></button>
             </div>
-            <div className="p-4 flex flex-col gap-3">
+            <div className="p-4 flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto overscroll-contain">
               {availableDiscounts.map((disc) => {
                 const isSelected = appliedDiscounts.some(d => d.id === disc.id);
                 return (
@@ -605,7 +605,7 @@ export default function PosInterface() {
                 );
               })}
             </div>
-            <div className="p-4 border-t border-slate-100 bg-slate-50">
+            <div className="p-4 border-t border-slate-100 bg-slate-50 shrink-0">
               <button onClick={() => setIsDiscountModalOpen(false)} className="w-full bg-slate-800 text-white font-bold py-3 rounded-xl hover:bg-slate-900">Done</button>
             </div>
           </div>
