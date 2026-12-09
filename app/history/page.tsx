@@ -21,7 +21,7 @@ type Transaction = {
   customer_name: string | null;
   customer_contact: string | null;
   contacts?: { contact_id: string; name: string; phone: string } | null;
-  transaction_items: { product_id: string; product_name: string; quantity: number; price: number; order_note: string }[];
+  transaction_items: { product_id: string; product_name: string; quantity: number; price: number; cogs: number; order_note: string }[];
   transaction_payments: { method: string; amount: number; cash_received: number }[];
 };
 
@@ -250,7 +250,9 @@ export default function HistoryInterface() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [selected, setSelected] = useState<Transaction | null>(null);
   const [error, setError] = useState('');
+  const [exportError, setExportError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
   const [closingId, setClosingId] = useState<string | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<Transaction | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -289,6 +291,9 @@ export default function HistoryInterface() {
     (sum, item) => item.status.toLowerCase() === 'paid' ? sum + Number(item.total) : sum,
     0
   ), [transactions]);
+  const paidTransactions = useMemo(() => transactions.filter(
+    transaction => transaction.status.toLowerCase() === 'paid'
+  ), [transactions]);
   const openBills = useMemo(() => transactions.filter(item =>
     item.payment_method.toLowerCase() === 'open_bill' && item.status.toLowerCase() === 'pending').length, [transactions]);
   const dateRangeError = !selectedDateFrom || !selectedDateTo
@@ -296,28 +301,26 @@ export default function HistoryInterface() {
     : selectedDateFrom > selectedDateTo
       ? 'Start date must be on or before end date.'
       : '';
-  const topSellingItems = useMemo(() => {
+  const menuSales = useMemo(() => {
     const sales = new Map<string, { productId: string; name: string; quantity: number; revenue: number }>();
-    transactions
-      .filter(transaction => transaction.status.toLowerCase() === 'paid')
-      .forEach(transaction => {
-        transaction.transaction_items.forEach(item => {
-          const current = sales.get(item.product_id);
-          const quantity = Number(item.quantity);
-          const revenue = quantity * Number(item.price);
-          sales.set(item.product_id, {
-            productId: item.product_id,
-            name: item.product_name,
-            quantity: (current?.quantity ?? 0) + quantity,
-            revenue: (current?.revenue ?? 0) + revenue,
-          });
+    paidTransactions.forEach(transaction => {
+      transaction.transaction_items.forEach(item => {
+        const current = sales.get(item.product_id);
+        const quantity = Number(item.quantity);
+        const revenue = quantity * Number(item.price);
+        sales.set(item.product_id, {
+          productId: item.product_id,
+          name: item.product_name,
+          quantity: (current?.quantity ?? 0) + quantity,
+          revenue: (current?.revenue ?? 0) + revenue,
         });
       });
+    });
 
     return Array.from(sales.values())
-      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue || a.name.localeCompare(b.name))
-      .slice(0, 5);
-  }, [transactions]);
+      .sort((a, b) => b.quantity - a.quantity || b.revenue - a.revenue || a.name.localeCompare(b.name));
+  }, [paidTransactions]);
+  const topSellingItems = menuSales.slice(0, 5);
 
   function startPayment(transaction: Transaction) {
     setPaymentTarget(transaction);
@@ -459,6 +462,178 @@ export default function HistoryInterface() {
     URL.revokeObjectURL(url);
   }
 
+  async function exportXlsx() {
+    setExportingXlsx(true);
+    setExportError('');
+    try {
+      const ExcelJS = await import('exceljs');
+      const workbook = new ExcelJS.Workbook();
+      const worksheet = workbook.addWorksheet('Sales Report', {
+        views: [{ state: 'frozen', ySplit: 5 }],
+        pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+      });
+      const border = {
+        top: { style: 'thin' as const, color: { argb: 'FFD1D5DB' } },
+        bottom: { style: 'thin' as const, color: { argb: 'FFD1D5DB' } },
+        left: { style: 'thin' as const, color: { argb: 'FFD1D5DB' } },
+        right: { style: 'thin' as const, color: { argb: 'FFD1D5DB' } },
+      };
+      const currencyFormat = '"Rp" #,##0.##';
+
+      worksheet.columns = [
+        { width: 34 }, { width: 18 }, { width: 16 }, { width: 20 }, { width: 18 }, { width: 20 },
+      ];
+
+      worksheet.mergeCells('A1:E1');
+      worksheet.getCell('A1').value = 'TRISHA COFFEA | SALES REPORT';
+      worksheet.getCell('A1').font = { bold: true, size: 18, color: { argb: 'FFFFFFFF' } };
+      worksheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF17251D' } };
+      worksheet.getCell('A1').alignment = { vertical: 'middle' };
+      worksheet.getRow(1).height = 32;
+
+      worksheet.mergeCells('A2:E2');
+      worksheet.getCell('A2').value = `Period: ${periodLabel(period, selectedDateFrom, selectedDateTo)}`;
+      worksheet.getCell('A2').font = { bold: true, size: 12, color: { argb: 'FF334155' } };
+      worksheet.getCell('A2').alignment = { vertical: 'middle' };
+      worksheet.mergeCells('A3:E3');
+      worksheet.getCell('A3').value = `Generated: ${new Date().toLocaleString('id-ID')}`;
+      worksheet.getCell('A3').font = { italic: true, color: { argb: 'FF64748B' } };
+
+      const styleSectionTitle = (title: string, lastColumn: number) => {
+        const row = worksheet.addRow([title]);
+        worksheet.mergeCells(row.number, 1, row.number, lastColumn);
+        const cell = row.getCell(1);
+        cell.font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF25634A' } };
+        cell.alignment = { vertical: 'middle' };
+        row.height = 23;
+        return row.number;
+      };
+      const addTableHeader = (values: (string | number)[]) => {
+        const row = worksheet.addRow(values);
+        row.eachCell({ includeEmpty: true }, cell => {
+          cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+          cell.border = border;
+          cell.alignment = { vertical: 'middle', wrapText: true };
+        });
+        row.height = 28;
+        return row.number;
+      };
+      const styleTableRows = (startRow: number, endRow: number, lastColumn: number) => {
+        for (let rowNumber = startRow; rowNumber <= endRow; rowNumber += 1) {
+          const row = worksheet.getRow(rowNumber);
+          for (let columnNumber = 1; columnNumber <= lastColumn; columnNumber += 1) {
+            const cell = row.getCell(columnNumber);
+            cell.border = border;
+            cell.alignment = { vertical: 'top', wrapText: true };
+          }
+        }
+      };
+
+      styleSectionTitle('ITEM SALES AND COGS · PAID ORDERS', 6);
+      const reportNote = worksheet.addRow([
+        'Rows group items by recorded unit price and COGS; repeated item names show historical price or cost changes.',
+      ]);
+      worksheet.mergeCells(reportNote.number, 1, reportNote.number, 6);
+      reportNote.getCell(1).font = { italic: true, color: { argb: 'FF64748B' } };
+      const cogsHeader = addTableHeader([
+        'Menu item', 'Price / unit', 'Quantity sold', 'Total price', 'COGS / unit', 'Total COGS',
+      ]);
+      const cogsRowsStart = cogsHeader + 1;
+      const cogsByItem = new Map<string, {
+        name: string;
+        quantity: number;
+        unitPrice: number;
+        unitCogs: number;
+        priceTotal: number;
+        cogsTotal: number;
+      }>();
+      paidTransactions.forEach(transaction => {
+        transaction.transaction_items.forEach(item => {
+          const unitPrice = Number(item.price);
+          const unitCogs = Number(item.cogs);
+          const quantity = Number(item.quantity);
+          const key = JSON.stringify([item.product_id, unitPrice, unitCogs]);
+          const current = cogsByItem.get(key);
+          const priceTotal = unitPrice * quantity;
+          const cogsTotal = unitCogs * quantity;
+          if (current) {
+            current.quantity += quantity;
+            current.priceTotal += priceTotal;
+            current.cogsTotal += cogsTotal;
+          } else {
+            cogsByItem.set(key, {
+              name: item.product_name,
+              quantity,
+              unitPrice,
+              unitCogs,
+              priceTotal,
+              cogsTotal,
+            });
+          }
+        });
+      });
+      const cogsItems = Array.from(cogsByItem.values())
+        .sort((a, b) => a.name.localeCompare(b.name) || a.unitPrice - b.unitPrice || a.unitCogs - b.unitCogs);
+      if (cogsItems.length) {
+        cogsItems.forEach(item => {
+          const row = worksheet.addRow([
+            item.name,
+            item.unitPrice,
+            item.quantity,
+            item.priceTotal,
+            item.unitCogs,
+            item.cogsTotal,
+          ]);
+          [2, 4, 5, 6].forEach(column => { row.getCell(column).numFmt = currencyFormat; });
+        });
+        const totalRow = worksheet.addRow([
+          'TOTAL',
+          '',
+          cogsItems.reduce((sum, item) => sum + item.quantity, 0),
+          cogsItems.reduce((sum, item) => sum + item.priceTotal, 0),
+          '',
+          cogsItems.reduce((sum, item) => sum + item.cogsTotal, 0),
+        ]);
+        totalRow.eachCell({ includeEmpty: true }, cell => {
+          cell.font = { bold: true };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+          cell.border = border;
+        });
+        [4, 6].forEach(column => { totalRow.getCell(column).numFmt = currencyFormat; });
+      } else {
+        worksheet.addRow(['No paid item sales in this period.']);
+      }
+      const totalRowNumber = worksheet.rowCount;
+      styleTableRows(cogsRowsStart, totalRowNumber, 6);
+      worksheet.autoFilter = {
+        from: { row: cogsHeader, column: 1 },
+        to: { row: Math.max(cogsHeader, totalRowNumber - (cogsItems.length ? 1 : 0)), column: 6 },
+      };
+      worksheet.views = [{ state: 'frozen', ySplit: cogsHeader }];
+      worksheet.pageSetup.printArea = `A1:F${worksheet.rowCount}`;
+
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const periodFilename = period === 'date'
+        ? `${selectedDateFrom}-to-${selectedDateTo}`
+        : period;
+      link.download = `sales-report-${periodFilename}-${localDateValue(new Date())}.xlsx`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (exportProblem) {
+      setExportError(exportProblem instanceof Error ? exportProblem.message : 'Failed to create the Excel report.');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }
+
   function handleSendWhatsApp(tx: Transaction) {
     const phone = tx.contacts?.phone || tx.customer_contact;
     setReceiptPhone(phone ?? '');
@@ -563,12 +738,14 @@ export default function HistoryInterface() {
             <p className="w-full text-sm text-red-600" role="alert">{dateRangeError}</p>
           )}
           <button onClick={exportCsv} disabled={!transactions.length || loading || (period === 'date' && Boolean(dateRangeError))} className="inline-flex items-center gap-2 border border-slate-800 bg-slate-800 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-700 disabled:opacity-40"><Download size={16} /> CSV</button>
+          <button onClick={() => void exportXlsx()} disabled={!transactions.length || loading || exportingXlsx || (period === 'date' && Boolean(dateRangeError))} className="inline-flex items-center gap-2 border border-emerald-700 bg-emerald-700 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 disabled:opacity-40"><Download size={16} /> {exportingXlsx ? 'Preparing Excel...' : 'Excel (.xlsx)'}</button>
           <button onClick={() => window.print()} disabled={loading || (period === 'date' && Boolean(dateRangeError))} className="inline-flex items-center gap-2 border border-slate-200 bg-white px-3 py-2 text-sm font-semibold shadow-sm transition hover:bg-slate-100 disabled:opacity-40"><Printer size={16} /> Print</button>
         </div>
       </header>
 
       <main className="print-report mx-auto max-w-7xl">
         {error && <p className="print-hide mb-4 border border-red-200 bg-red-50 p-3 text-sm text-red-700 shadow-sm">{error}</p>}
+        {exportError && <p role="alert" className="print-hide mb-4 border border-red-200 bg-red-50 p-3 text-sm text-red-700 shadow-sm">{exportError}</p>}
         <div className="print-report-header hidden">
           <div>
             <p className="text-xs font-bold uppercase tracking-widest">Trisha Coffea · Reports</p>
@@ -626,6 +803,46 @@ export default function HistoryInterface() {
                 </tr>
               )) : <tr><td colSpan={4}>No paid item sales in this period.</td></tr>}
             </tbody>
+          </table>
+        </section>
+
+        <section className="print-cogs-section hidden">
+          <div className="border-b px-4 py-4 sm:px-5">
+            <h2 className="font-bold">COGS by transaction and menu item</h2>
+            <p className="text-xs text-slate-400">Unit COGS is taken from each item&apos;s transaction record; item COGS is unit COGS multiplied by quantity</p>
+          </div>
+          <table className="print-report-table print-cogs-table">
+            <thead><tr><th>Menu item</th><th className="text-right">Quantity</th><th className="text-right">Price / unit</th><th className="text-right">COGS / unit</th><th className="text-right">Item COGS</th></tr></thead>
+            {paidTransactions.length ? paidTransactions.map(transaction => {
+              const transactionCogs = transaction.transaction_items.reduce(
+                (sum, item) => sum + Number(item.cogs) * Number(item.quantity),
+                0
+              );
+              return (
+                <tbody key={transaction.transaction_id}>
+                  <tr>
+                    <th colSpan={5}>
+                      Transaction #{transaction.transaction_id.slice(0, 8)} · {new Date(transaction.created_at).toLocaleString('id-ID')}
+                    </th>
+                  </tr>
+                  {transaction.transaction_items.map((item, index) => (
+                    <tr key={`${item.product_id}-${index}`}>
+                      <td>{item.product_name}</td>
+                      <td className="text-right">{item.quantity}</td>
+                      <td className="text-right">Rp {Number(item.price).toLocaleString('id-ID')}</td>
+                      <td className="text-right">Rp {Number(item.cogs).toLocaleString('id-ID')}</td>
+                      <td className="text-right">Rp {Number(item.cogs * item.quantity).toLocaleString('id-ID')}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <th colSpan={4} className="text-right">Transaction COGS total</th>
+                    <th className="text-right">Rp {transactionCogs.toLocaleString('id-ID')}</th>
+                  </tr>
+                </tbody>
+              );
+            }) : (
+              <tbody><tr><td colSpan={5}>No paid item sales in this period.</td></tr></tbody>
+            )}
           </table>
         </section>
 

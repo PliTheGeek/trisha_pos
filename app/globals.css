@@ -94,13 +94,26 @@ body {
     box-shadow: none !important;
   }
 
+  .print-cogs-section {
+    display: block !important;
+    margin-bottom: 12px;
+    border: 1px solid #9ca3af;
+    background: #fff;
+  }
+
   .print-top-selling > div:first-child,
-  .print-sales-activity > div:first-child {
+  .print-sales-activity > div:first-child,
+  .print-cogs-section > div:first-child {
     padding: 8px 10px !important;
     border-bottom: 1px solid #9ca3af !important;
   }
 
   .print-top-selling-table {
+    display: table !important;
+    width: 100% !important;
+  }
+
+  .print-cogs-table {
     display: table !important;
     width: 100% !important;
   }
