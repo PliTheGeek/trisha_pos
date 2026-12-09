@@ -24,7 +24,12 @@ async function requireAdmin() {
 
 export async function listMenu() {
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.from('menu_items').select('*').order('category').order('product_name');
+  const { data, error } = await supabase
+    .from('menu_items')
+    .select('*')
+    .eq('is_active', true)
+    .order('category')
+    .order('product_name');
   if (error) throw new Error(error.message);
   return data;
 }
@@ -104,11 +109,16 @@ export async function updateMenu(id: string, input: Partial<MenuInput>) {
 
 export async function deleteMenu(id: string) {
   const supabase = await requireAdmin();
-  const { error } = await supabase.from('menu_items').delete().eq('product_id', id);
+  const { error } = await supabase.from('menu_items').delete().eq('product_id', id).select('product_id').single();
   if (error) {
     // If FK constraint prevents hard delete, fall back to soft-delete
     if (error.code === '23503') {
-      const { error: softError } = await supabase.from('menu_items').update({ is_active: false }).eq('product_id', id);
+      const { error: softError } = await supabase
+        .from('menu_items')
+        .update({ is_active: false })
+        .eq('product_id', id)
+        .select('product_id')
+        .single();
       if (softError) throw new Error(softError.message);
     } else {
       throw new Error(error.message);
