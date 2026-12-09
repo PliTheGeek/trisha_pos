@@ -25,7 +25,7 @@ export default function LoginPage() {
       <div className="mb-6 border-b border-slate-200 pb-4">
         <Image
           src="/logo/logo.png"
-          alt="Trisha Cafe logo"
+          alt="Trisha Coffea logo"
           width={72}
           height={72}
           priority

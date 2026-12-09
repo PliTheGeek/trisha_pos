@@ -425,7 +425,7 @@ export default function PosInterface() {
         ];
 
     return [
-      '*TRISHA CAFE*',
+      '*TRISHA COFFEA*',
       date,
       ...(orderName.trim() ? [`Order: ${orderName.trim()}`] : []),
       `Type: ${orderType === 'dine_in' ? 'Dine in' : 'Takeaway'}`,
